@@ -1,32 +1,47 @@
 """
 seed.py
-Peuple la base de données avec un jeu de données de démo réaliste.
-À lancer isolément avec : python seed.py
- 
-Date de référence utilisée pour construire ce jeu de données : 2026-10-05.
-Toutes les dates ci-dessous sont écrites en clair (AAAA-MM-JJ) ; le commentaire
-à côté de chaque lot rappelle juste le contexte (périmé / proche / normal).
+Peuple la base de données avec un jeu de données de démonstration réaliste.
+À lancer isolément avec : python seed.py  (ou via la page Réinitialisation de l'application)
+
+Les dates sont calculées à partir du jour où le script est lancé, puis enregistrées en
+clair dans la base au format AAAA-MM-JJ. Ainsi, quel que soit le jour où l'application
+est testée, les lots "périmés" sont bien périmés et les lots "qui périment bientôt" le sont
+bien. dans(30) = dans 30 jours ; il_y_a(30) = il y a 30 jours.
 """
 
-from DATABASE import connecter_bd
- 
- 
+from datetime import date, timedelta
+from DATABASE import (
+    connecter_bd,
+    creer_tables,
+    inserer_lot,
+    ajouter_employe,
+    ajouter_client,
+    changer_statut_employe,
+    changer_statut_client,
+    enreg_sortie,
+)
+
+
+def dans(jours):
+    return (date.today() + timedelta(days=jours)).isoformat()
+
+
+def il_y_a(jours):
+    return (date.today() - timedelta(days=jours)).isoformat()
+
+
 def peupler_donnees_demo():
+    creer_tables()
     conn, curs = connecter_bd()
- 
-    # --- 1. Vider les tables existantes ---
-    curs.execute("DELETE FROM SORTIES")
-    curs.execute("DELETE FROM LOTS")
-    curs.execute("DELETE FROM ENTREES")
-    curs.execute("DELETE FROM produits")
-    # Remet les compteurs AUTOINCREMENT à zéro pour avoir des ID prévisibles (LOT-0001, etc.)
-    curs.execute(
-        "DELETE FROM sqlite_sequence WHERE name IN ('ENTREES','LOTS','SORTIES','produits')"
-    )
-    conn.commit()
- 
-    # --- 2. Produits (8 produits pharma) ---
-    # (nom, dosage en mg, seuil d'alerte)
+
+    # --- 1. Vider toutes les tables et remettre les compteurs d'identifiants à zéro ---
+    tables = ("SORTIES_LOTS", "SORTIES", "LOTS", "ENTREES", "produits", "EMPLOYES", "CLIENTS")
+    for table in tables:
+        curs.execute(f"DELETE FROM {table}")
+    noms = ",".join(f"'{t}'" for t in tables)
+    curs.execute(f"DELETE FROM sqlite_sequence WHERE name IN ({noms})")
+
+    # --- 2. Produits : (nom, dosage en mg, seuil d'alerte) ---
     produits = [
         ("Paracétamol", 500, 50),
         ("Ibuprofène", 200, 30),
@@ -37,143 +52,128 @@ def peupler_donnees_demo():
         ("Ventoline", 100, 15),
         ("Insuline Lantus", 100, 10),
     ]
- 
+    id_produit = {}
     for nom, dosage, seuil in produits:
         curs.execute(
             "INSERT INTO produits (nomProduit, dosage, SEUIL, STOCK) VALUES (?, ?, ?, 0)",
             (nom, dosage, seuil),
         )
-    conn.commit()
- 
-    # Récupère les id générés pour les produits
-    curs.execute("SELECT id, nomProduit FROM produits")
-    id_produit = {nom: pid for pid, nom in curs.fetchall()}
- 
-    # --- 3. Lots par produit : dates écrites en clair (AAAA-MM-JJ) ---
-    # Chaque tuple : (quantite, date_peremption, date_entree)
+        id_produit[nom] = curs.lastrowid
+
+    # --- 3. Lots : (quantité, date de péremption, date d'entrée) ---
     lots_par_produit = {
         "Paracétamol": [
-            (200, "2027-08-20", "2026-07-01"),  # normal, loin devant
-            (80,  "2026-03-15", "2025-09-01"),  # déjà périmé
-            (15,  "2026-10-22", "2026-09-20"),  # périme bientôt (~17 jours)
-            (0,   "2027-01-10", "2026-06-15"),  # épuisé (quantité à 0)
+            (200, dans(300), il_y_a(60)),   # normal
+            (80, il_y_a(15), il_y_a(200)),  # déjà périmé
+            (15, dans(20), il_y_a(30)),     # périme bientôt
+            (0, dans(400), il_y_a(90)),     # épuisé
         ],
         "Ibuprofène": [
-            (10, "2027-05-01", "2026-08-25"),   # stock bas (total sous le seuil de 30)
-            (60, "2027-12-01", "2026-09-28"),   # normal
-            (25, "2026-10-18", "2026-09-30"),   # périme bientôt (~13 jours)
+            (10, dans(250), il_y_a(40)),
+            (5, dans(500), il_y_a(10)),
+            (12, dans(12), il_y_a(2)),      # périme bientôt ; total 27 < seuil 30 : STOCK BAS
         ],
         "Amoxicilline": [
-            (150, "2027-04-10", "2026-09-05"),  # normal
-            (90,  "2027-11-15", "2026-09-18"),  # normal
-            (60,  "2026-10-29", "2026-09-25"),  # périme bientôt (~24 jours)
-            (40,  "2026-09-27", "2026-06-10"),  # déjà périmé (~8 jours)
+            (150, dans(180), il_y_a(30)),
+            (90, dans(400), il_y_a(20)),
+            (60, dans(25), il_y_a(15)),     # périme bientôt
+            (40, il_y_a(8), il_y_a(100)),   # déjà périmé
         ],
         "Doliprane": [
-            (300, "2027-09-15", "2026-08-20"),  # normal
-            (120, "2028-01-01", "2026-09-30"),  # normal
-            (0,   "2027-03-01", "2026-06-01"),  # épuisé
+            (300, dans(350), il_y_a(45)),
+            (120, dans(500), il_y_a(15)),
+            (0, dans(200), il_y_a(120)),    # épuisé
         ],
         "Aspirine": [
-            (8,  "2027-08-01", "2026-09-10"),   # stock bas (sous le seuil de 25)
-            (50, "2026-10-23", "2026-09-27"),   # périme bientôt (~18 jours)
+            (8, dans(300), il_y_a(25)),
+            (9, dans(18), il_y_a(10)),      # périme bientôt ; total 17 < seuil 25 : STOCK BAS
         ],
         "Oméprazole": [
-            (40, "2027-06-01", "2026-08-15"),   # normal
-            (30, "2026-10-02", "2026-05-08"),   # déjà périmé (~3 jours)
-            (25, "2026-11-02", "2026-09-07"),   # périme bientôt (~28 jours)
+            (40, dans(400), il_y_a(60)),
+            (30, il_y_a(3), il_y_a(150)),   # déjà périmé
+            (25, dans(28), il_y_a(20)),     # périme bientôt
         ],
         "Ventoline": [
-            (12, "2027-07-01", "2026-09-15"),   # stock bas (sous le seuil de 15)
-            (35, "2028-02-01", "2026-09-30"),   # normal
+            (12, dans(300), il_y_a(20)),
+            (35, dans(500), il_y_a(5)),
         ],
         "Insuline Lantus": [
-            (5,  "2026-10-20", "2026-10-02"),   # stock bas ET périme bientôt (~15 jours)
-            (50, "2027-10-01", "2026-08-26"),   # normal
+            (5, dans(15), il_y_a(3)),       # périme bientôt
+            (3, dans(400), il_y_a(40)),     # total 8 < seuil 10 : STOCK BAS
         ],
     }
- 
     for nom_produit, lots in lots_par_produit.items():
-        pid = id_produit[nom_produit]
         for quantite, date_peremption, date_entree in lots:
- 
-            # Table ENTREES : journal historique de la réception
-            curs.execute(
-                """INSERT INTO ENTREES
-                   (IDPRODUITS, NOMPRODUIT, QUANTITE, DATEENTREE, DATEPEREMPTION)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (pid, nom_produit, quantite, date_entree, date_peremption),
+            inserer_lot(
+                curs, id_produit[nom_produit], nom_produit,
+                quantite, date_entree, date_peremption,
             )
- 
-            # Table LOTS : état courant du stock (sera décrémenté par les sorties)
-            curs.execute(
-                """INSERT INTO LOTS
-                   (IDPRODUIT, NOMPRODUIT, DATEPEREMPTION, QUANTITE)
-                   VALUES (?, ?, ?, ?)""",
-                (pid, nom_produit, date_peremption, quantite),
-            )
-            idlots = curs.lastrowid
-            reference = f"LOT-{idlots:04d}"
-            curs.execute("UPDATE LOTS SET REFERENCELOT = ? WHERE IDLots = ?", (reference, idlots))
-            conn.commit()
- 
-    # --- 4. Quelques sorties déjà enregistrées (pour démontrer l'historique) ---
-    # (nom_produit, quantite_sortie, date_de_la_sortie)
-    sorties_demo = [
-        ("Paracétamol",  40, "2026-09-25"),
-        ("Amoxicilline", 30, "2026-09-30"),
-        ("Doliprane",    60, "2026-10-02"),
+
+    # Stock total de chaque produit = somme de ses lots
+    curs.execute(
+        "UPDATE produits SET STOCK = "
+        "(SELECT COALESCE(SUM(QUANTITE), 0) FROM LOTS WHERE IDPRODUIT = produits.id)"
+    )
+    conn.commit()
+    conn.close()  # connexion fermée avant d'utiliser les fonctions ci-dessous (qui ouvrent la leur)
+
+    # --- 4. Employés : (nom, prénom, poste, service, téléphone, embauché il y a N jours) ---
+    employes = [
+        ("Kouassi", "Aya", "Pharmacienne responsable", "Qualité", "+225 07 00 00 00 01", 1500),
+        ("Traoré", "Ibrahim", "Magasinier", "Magasin", "+225 07 00 00 00 02", 900),
+        ("Koné", "Mariam", "Technicienne de production", "Production", "+225 07 00 00 00 03", 700),
+        ("N'Guessan", "Yao", "Responsable logistique", "Logistique", "+225 07 00 00 00 04", 1200),
+        ("Bamba", "Fatou", "Contrôleuse qualité", "Qualité", "+225 07 00 00 00 05", 400),
+        ("Ouattara", "Moussa", "Magasinier", "Magasin", "+225 07 00 00 00 06", 2000),
     ]
- 
-    for i, (nom_produit, quantite_sortie, date_sortie) in enumerate(sorties_demo, start=1):
-        pid = id_produit[nom_produit]
- 
-        # Trouve un lot valide (non périmé, quantité suffisante) pour ce produit,
-        # le plus urgent en premier (logique FEFO)
-        curs.execute(
-            """SELECT IDLots, QUANTITE FROM LOTS
-               WHERE IDPRODUIT = ? AND QUANTITE >= ? AND DATEPEREMPTION >= ?
-               ORDER BY DATEPEREMPTION ASC LIMIT 1""",
-            (pid, quantite_sortie, date_sortie),
+    id_employe = {}
+    for nom, prenom, poste, service, tel, anciennete in employes:
+        id_employe[nom] = ajouter_employe(nom, prenom, poste, service, tel, il_y_a(anciennete))
+    changer_statut_employe(id_employe["Ouattara"], "inactif")  # employé parti : démontre le statut
+
+    # --- 5. Clients : (nom, type, ville, téléphone) ---
+    clients = [
+        ("Pharmacie Centrale d'Abidjan", "Pharmacie", "Abidjan", "+225 27 00 00 00 01"),
+        ("Hôpital Général de Bouaké", "Hôpital", "Bouaké", "+225 27 00 00 00 02"),
+        ("Grossiste PharmaDistrib", "Grossiste", "Abidjan", "+225 27 00 00 00 03"),
+        ("Clinique Les Palmiers", "Clinique", "San-Pédro", "+225 27 00 00 00 04"),
+        ("Pharmacie Saint-Joseph", "Pharmacie", "Yamoussoukro", "+225 27 00 00 00 05"),
+        ("Pharmacie de l'Ancien Marché", "Pharmacie", "Abidjan", "+225 27 00 00 00 06"),
+    ]
+    id_client = {}
+    for nom, type_client, ville, tel in clients:
+        id_client[nom] = ajouter_client(nom, type_client, ville, tel)
+    changer_statut_client(id_client["Pharmacie de l'Ancien Marché"], "inactif")  # client fermé
+
+    # --- 6. Sorties de démonstration (logique FEFO réelle, historique daté) ---
+    sorties_demo = [
+        # (produit, quantité, employé, client, il y a N jours)
+        ("Paracétamol", 40, "Traoré", "Pharmacie Centrale d'Abidjan", 10),
+        ("Amoxicilline", 30, "Traoré", "Hôpital Général de Bouaké", 5),
+        ("Doliprane", 60, "N'Guessan", "Grossiste PharmaDistrib", 2),
+        ("Paracétamol", 25, "N'Guessan", "Clinique Les Palmiers", 1),
+    ]
+    for produit, quantite, employe, client, anciennete in sorties_demo:
+        enreg_sortie(
+            id_produit[produit], quantite,
+            id_employe=id_employe[employe], id_client=id_client[client],
+            date_sortie=il_y_a(anciennete),
         )
-        lot = curs.fetchone()
-        if lot is None:
-            continue  # sécurité, ne devrait pas arriver avec ce jeu de données
- 
-        idlots, quantite_lot = lot
- 
-        # Décrémente le lot
-        curs.execute(
-            "UPDATE LOTS SET QUANTITE = QUANTITE - ? WHERE IDLots = ?",
-            (quantite_sortie, idlots),
-        )
- 
-        # Enregistre la sortie dans l'historique
-        reference = f"SOR-{i:04d}"
-        curs.execute(
-            """INSERT INTO SORTIES
-               (REFERENCE, IDPRODUIT, NOMPRODUIT, QUANTITESortie, Date)
-               VALUES (?, ?, ?, ?, ?)""",
-            (reference, pid, nom_produit, quantite_sortie, date_sortie),
-        )
- 
-    conn.commit()
- 
-    # --- 5. Met à jour le STOCK total de chaque produit (somme de ses lots) ---
-    curs.execute("SELECT id FROM produits")
-    for (pid,) in curs.fetchall():
-        curs.execute(
-            "SELECT COALESCE(SUM(QUANTITE), 0) FROM LOTS WHERE IDPRODUIT = ?", (pid,)
-        )
-        total = curs.fetchone()[0]
-        curs.execute("UPDATE produits SET STOCK = ? WHERE id = ?", (total, pid))
- 
-    conn.commit()
-    conn.close()
- 
- 
+
+    return {
+        "produits": len(produits),
+        "lots": sum(len(v) for v in lots_par_produit.values()),
+        "employes": len(employes),
+        "clients": len(clients),
+        "sorties": len(sorties_demo),
+    }
+
+
 if __name__ == "__main__":
-    peupler_donnees_demo()
-    print("Base de données peuplée avec succès : 8 produits, 23 lots, 3 sorties de démo.")
+    bilan = peupler_donnees_demo()
+    print(
+        f"Base peuplée : {bilan['produits']} produits, {bilan['lots']} lots, "
+        f"{bilan['employes']} employés, {bilan['clients']} clients, "
+        f"{bilan['sorties']} sorties de démo."
+    )
     print("Relance ce script à tout moment pour réinitialiser les données de démo.")
- 
